@@ -37,6 +37,17 @@ for the Python script mm2_refresh_mirrorlist_cache.
 In Fedora's setup the Python version requires up to 50 minutes and 10GB of memory.
 This Rust version is finished in under one minute and only requires 600MB.
 
+Directory aliases
+-----------------
+
+scan-primary-mirror records a symbolic link which points to a directory, for
+example ``pub/epel/10z -> 10.3``, in the table ``directory_alias``.
+generate-mirrorlist-cache adds every directory below ``pub/epel/10.3`` a second
+time below ``pub/epel/10z``, with the same mirrors. A mirrorlist request for
+``path=pub/epel/10z/Everything/x86_64`` is answered with URLs which contain
+``10.3``, because not every mirror has the symbolic link. If the table does
+not exist, no aliases are added.
+
 Bundled Dependencies
 --------------------
 

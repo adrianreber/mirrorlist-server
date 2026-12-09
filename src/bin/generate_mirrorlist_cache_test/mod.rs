@@ -279,3 +279,171 @@ fn get_mlc_test_non_empty_topdir() {
     assert_eq!(mlc[0].ByCountry[0].key.clone().unwrap(), "UQ");
     assert_eq!(mlc[0].ByCountry[0].value[0], 56);
 }
+
+#[test]
+fn add_directory_aliases_test() {
+    let dir = |id: i32, name: &str| db::models::Directory {
+        id,
+        name: name.to_string(),
+    };
+    let entry = |name: &str, subpath: &str, host: i64| {
+        let mut ml = MirrorListCacheType::new();
+        ml.set_directory(name.to_string());
+        ml.set_Subpath(subpath.to_string());
+        ml.Global = vec![host];
+        ml
+    };
+    let details = |name: &str| {
+        let mut fd = FileDetailsCacheDirectoryType::new();
+        fd.set_directory(name.to_string());
+        fd
+    };
+
+    let directories = vec![
+        dir(1, "pub/epel"),
+        dir(2, "pub/epel/10.3"),
+        dir(3, "pub/epel/10.3/Everything"),
+        dir(4, "pub/epel/10.3/Everything/repodata"),
+        dir(5, "pub/epel/10.33"),
+        dir(6, "pub/epel/10/Everything"),
+    ];
+    let mut mlc = vec![
+        entry("pub/epel", "", 1),
+        entry("pub/epel/10.3", "10.3", 2),
+        entry("pub/epel/10.3/Everything", "10.3/Everything", 3),
+        entry(
+            "pub/epel/10.3/Everything/repodata",
+            "10.3/Everything/repodata",
+            4,
+        ),
+        // The name starts with the name of the target but is not below it.
+        entry("pub/epel/10.33", "10.33", 5),
+        // A directory from the time before pub/epel/10 was a symbolic link.
+        entry("pub/epel/10/Everything", "10/Everything", 6),
+    ];
+    let mut fdcdc = vec![details("pub/epel/10.3/Everything/repodata")];
+
+    let aliases = vec![
+        ("pub/epel/10".to_string(), 2),
+        ("pub/epel/10z".to_string(), 2),
+        // The directory of this alias does not exist.
+        ("pub/epel/gone".to_string(), 99),
+    ];
+
+    add_directory_aliases(&aliases, &directories, &mut mlc, &mut fdcdc);
+
+    let find = |name: &str| -> Vec<&MirrorListCacheType> {
+        mlc.iter().filter(|m| m.directory() == name).collect()
+    };
+
+    // 6 original entries, 3 new for 10z, 2 new and 1 replaced for 10.
+    assert_eq!(mlc.len(), 11);
+
+    for alias in ["pub/epel/10z", "pub/epel/10"] {
+        let top = find(alias);
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].Subpath(), "10.3");
+        assert_eq!(top[0].Global, vec![2]);
+
+        let everything = find(&format!("{alias}/Everything"));
+        assert_eq!(everything.len(), 1);
+        assert_eq!(everything[0].Subpath(), "10.3/Everything");
+        assert_eq!(everything[0].Global, vec![3]);
+
+        let repodata = find(&format!("{alias}/Everything/repodata"));
+        assert_eq!(repodata.len(), 1);
+        assert_eq!(repodata[0].Subpath(), "10.3/Everything/repodata");
+        assert_eq!(repodata[0].Global, vec![4]);
+    }
+
+    // The original entries are unchanged.
+    assert_eq!(find("pub/epel/10.3/Everything")[0].Global, vec![3]);
+    assert_eq!(find("pub/epel/10.33").len(), 1);
+    assert!(find("pub/epel/10z3").is_empty());
+    assert!(find("pub/epel/gone").is_empty());
+
+    let mut fd_names: Vec<&str> = fdcdc.iter().map(|f| f.directory()).collect();
+    fd_names.sort();
+    assert_eq!(
+        fd_names,
+        vec![
+            "pub/epel/10.3/Everything/repodata",
+            "pub/epel/10/Everything/repodata",
+            "pub/epel/10z/Everything/repodata",
+        ]
+    );
+}
+
+#[test]
+fn get_directory_aliases_test() {
+    let mut c = match get_db_connection() {
+        Ok(c) => c,
+        Err(e) => {
+            println!("Database connection failed {e}");
+            panic!();
+        }
+    };
+
+    use db::schema::{directory, directory_alias};
+
+    assert!(diesel::delete(directory::dsl::directory)
+        .execute(&mut c)
+        .is_ok());
+    assert!(diesel::delete(directory_alias::dsl::directory_alias)
+        .execute(&mut c)
+        .is_ok());
+    assert!(get_directory_aliases(&mut c).is_empty());
+
+    assert!(diesel::insert_into(directory::dsl::directory)
+        .values(vec![
+            (
+                directory::dsl::id.eq(2),
+                directory::dsl::name.eq("pub/epel/10.3"),
+            ),
+            (
+                directory::dsl::id.eq(3),
+                directory::dsl::name.eq("pub/epel/10.4"),
+            ),
+        ])
+        .execute(&mut c)
+        .is_ok());
+    assert!(diesel::insert_into(directory_alias::dsl::directory_alias)
+        .values(vec![
+            (
+                directory_alias::dsl::name.eq("pub/epel/10z"),
+                directory_alias::dsl::directory_id.eq(2),
+            ),
+            (
+                directory_alias::dsl::name.eq("pub/epel/10s"),
+                directory_alias::dsl::directory_id.eq(3),
+            ),
+        ])
+        .execute(&mut c)
+        .is_ok());
+    assert_eq!(
+        get_directory_aliases(&mut c),
+        vec![
+            ("pub/epel/10s".to_string(), 3),
+            ("pub/epel/10z".to_string(), 2)
+        ]
+    );
+
+    // A database which has not been migrated has no table directory_alias.
+    assert!(
+        diesel::sql_query("ALTER TABLE directory_alias RENAME TO directory_alias_renamed")
+            .execute(&mut c)
+            .is_ok()
+    );
+    let aliases = get_directory_aliases(&mut c);
+    assert!(
+        diesel::sql_query("ALTER TABLE directory_alias_renamed RENAME TO directory_alias")
+            .execute(&mut c)
+            .is_ok()
+    );
+    assert!(aliases.is_empty());
+
+    assert!(diesel::delete(directory::dsl::directory)
+        .execute(&mut c)
+        .is_ok());
+    assert!(get_directory_aliases(&mut c).is_empty());
+}

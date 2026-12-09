@@ -78,13 +78,20 @@ CREATE TABLE file_detail (
 	sha512 text
 );
 
+DROP TABLE directory_alias;
 DROP TABLE directory;
 CREATE TABLE directory (
-	id serial NOT NULL,
+	id serial PRIMARY KEY,
 	name text NOT NULL,
 	files bytea,
 	readable boolean,
 	ctime bigint
+);
+
+CREATE TABLE directory_alias (
+	id serial PRIMARY KEY,
+	name text NOT NULL UNIQUE,
+	directory_id integer NOT NULL REFERENCES directory (id) ON DELETE CASCADE
 );
 
 DROP TABLE category_directory;
