@@ -57,6 +57,14 @@ table! {
 }
 
 table! {
+    directory_alias (id) {
+        id -> Integer,
+        name -> Text,
+        directory_id -> Integer,
+    }
+}
+
+table! {
     category_directory (category_id) {
         category_id -> Integer,
         directory_id -> Integer,

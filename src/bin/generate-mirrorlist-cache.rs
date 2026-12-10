@@ -106,6 +106,34 @@ fn get_directories(c: &mut PgConnection) -> Vec<db::models::Directory> {
         .expect("Error loading directories")
 }
 
+/// Get the name and the directory ID of all directory aliases.
+///
+/// scan-primary-mirror records a symbolic link which points to a directory
+/// as a directory alias. A MirrorManager database which has not been
+/// migrated yet does not have the table `directory_alias`. This returns no
+/// aliases for such a database.
+fn get_directory_aliases(c: &mut PgConnection) -> Vec<(String, i32)> {
+    let exists = diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(
+        "to_regclass('directory_alias') IS NOT NULL",
+    ));
+    let debug = diesel::debug_query::<diesel::pg::Pg, _>(&exists);
+    print_step(debug.to_string());
+    if !exists
+        .get_result::<bool>(c)
+        .expect("Error checking for table directory_alias")
+    {
+        return Vec::new();
+    }
+
+    use db::schema::directory_alias::dsl::*;
+    let query = directory_alias.select((name, directory_id)).order(name);
+    let debug = diesel::debug_query::<diesel::pg::Pg, _>(&query);
+    print_step(debug.to_string());
+    query
+        .load::<(String, i32)>(c)
+        .expect("Error loading directory aliases")
+}
+
 type Repository = (
     Option<String>,
     Option<i32>,
@@ -927,6 +955,96 @@ fn get_mlc(
     (mlc, fdcdc)
 }
 
+/// Make the directories below the target of a directory alias available
+/// below the name of the alias.
+///
+/// For the alias `pub/epel/10z` of the directory `pub/epel/10.3` the entry
+/// of `pub/epel/10.3/Everything` is copied to `pub/epel/10z/Everything`. The
+/// copy keeps the mirrors and the `Subpath` of the original. The
+/// mirrorlist-server therefore answers a request for the alias with URLs
+/// which contain `10.3`. Such a URL also works on a mirror which does not
+/// have the symbolic link.
+fn add_directory_aliases(
+    aliases: &[(String, i32)],
+    directories: &[db::models::Directory],
+    mlc: &mut Vec<MirrorListCacheType>,
+    fdcdc: &mut Vec<FileDetailsCacheDirectoryType>,
+) {
+    let names: HashMap<i32, &str> = directories
+        .iter()
+        .map(|d| (d.id, d.name.as_str()))
+        .collect();
+    let mut mlc_index: HashMap<String, usize> = mlc
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.directory().to_string(), i))
+        .collect();
+    let mut fdcdc_index: HashMap<String, usize> = fdcdc
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.directory().to_string(), i))
+        .collect();
+
+    for (alias, directory_id) in aliases {
+        let target = match names.get(directory_id) {
+            Some(t) => *t,
+            None => continue,
+        };
+        let prefix = format!("{target}/");
+        let rename = |name: &str| -> Option<String> {
+            if name == target {
+                return Some(alias.clone());
+            }
+            name.strip_prefix(&prefix)
+                .map(|rest| format!("{alias}/{rest}"))
+        };
+
+        let copies: Vec<MirrorListCacheType> = mlc
+            .iter()
+            .filter_map(|m| {
+                rename(m.directory()).map(|n| {
+                    let mut copy = m.clone();
+                    copy.set_directory(n);
+                    copy
+                })
+            })
+            .collect();
+        for copy in copies {
+            // The database can still contain a directory with the name of
+            // the alias, from the time before the directory on the primary
+            // mirror was replaced with a symbolic link. Mirrors no longer
+            // report such a directory, so the copy replaces its entry.
+            match mlc_index.get(copy.directory()) {
+                Some(i) => mlc[*i] = copy,
+                None => {
+                    mlc_index.insert(copy.directory().to_string(), mlc.len());
+                    mlc.push(copy);
+                }
+            }
+        }
+
+        let copies: Vec<FileDetailsCacheDirectoryType> = fdcdc
+            .iter()
+            .filter_map(|f| {
+                rename(f.directory()).map(|n| {
+                    let mut copy = f.clone();
+                    copy.set_directory(n);
+                    copy
+                })
+            })
+            .collect();
+        for copy in copies {
+            match fdcdc_index.get(copy.directory()) {
+                Some(i) => fdcdc[*i] = copy,
+                None => {
+                    fdcdc_index.insert(copy.directory().to_string(), fdcdc.len());
+                    fdcdc.push(copy);
+                }
+            }
+        }
+    }
+}
+
 /* RepositoryRedirectCache */
 fn get_rrc(c: &mut PgConnection) -> Vec<StringStringMap> {
     let mut rrc: Vec<StringStringMap> = Vec::new();
@@ -1099,7 +1217,9 @@ fn main() {
 
     {
         /* MirrorListCache */
-        let (mlc, fdc) = get_mlc(connection, &hosts, &directories, &host_category_urls);
+        let (mut mlc, mut fdc) = get_mlc(connection, &hosts, &directories, &host_category_urls);
+        let aliases = get_directory_aliases(connection);
+        add_directory_aliases(&aliases, &directories, &mut mlc, &mut fdc);
         mirrorlist.MirrorListCache = mlc;
         mirrorlist.FileDetailsCache = fdc;
     }
