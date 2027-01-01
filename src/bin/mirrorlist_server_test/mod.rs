@@ -486,3 +486,223 @@ fn netblock_host_at_index_zero_test() {
     drop(log_file);
     dir.close().unwrap();
 }
+
+#[test]
+fn exclusion_filters_test() {
+    let mut mirrorlist = MirrorList::new();
+    let mut ml = MirrorListCacheType::new();
+    ml.set_directory("test/exclusion/path".to_string());
+    ml.Global = vec![1, 2, 3];
+
+    let mut by_hostid: Vec<IntRepeatedIntMap> = Vec::new();
+    for (host, hcurl) in [(1, 11), (2, 21), (3, 31)] {
+        let mut entry = IntRepeatedIntMap::new();
+        entry.key = Some(host);
+        entry.value = vec![hcurl];
+        by_hostid.push(entry);
+    }
+    ml.ByHostId = by_hostid;
+
+    let mut by_country: Vec<StringRepeatedIntMap> = Vec::new();
+    for (country, host) in [("SE", 1), ("US", 2), ("DE", 3)] {
+        let mut entry = StringRepeatedIntMap::new();
+        entry.key = Some(country.to_string());
+        entry.value = vec![host];
+        by_country.push(entry);
+    }
+    ml.ByCountry = by_country;
+    mirrorlist.MirrorListCache = vec![ml];
+
+    let mut hbc: Vec<IntIntMap> = Vec::new();
+    for host in [1, 2, 3] {
+        let mut entry = IntIntMap::new();
+        entry.set_key(host);
+        entry.set_value(100);
+        hbc.push(entry);
+    }
+    mirrorlist.HostBandwidthCache = hbc;
+
+    let mut hcurl: Vec<IntStringMap> = Vec::new();
+    for (hcurl_id, name) in [(11, "se"), (21, "us"), (31, "de")] {
+        let mut entry = IntStringMap::new();
+        entry.set_key(hcurl_id);
+        entry.set_value(format!("http://mirror-{name}.example/pub"));
+        hcurl.push(entry);
+    }
+    mirrorlist.HCUrlCache = hcurl;
+
+    let mut host_asn: Vec<IntRepeatedIntMap> = Vec::new();
+    for (asn, host) in [(100, 1), (200, 2), (300, 3)] {
+        let mut entry = IntRepeatedIntMap::new();
+        entry.key = Some(asn);
+        entry.value = vec![host];
+        host_asn.push(entry);
+    }
+    mirrorlist.HostAsnCache = host_asn;
+
+    let mut host_netblock: Vec<StringRepeatedIntMap> = Vec::new();
+    for (netblock, host) in [
+        ("192.0.2.0/24", 1),
+        ("198.51.100.0/24", 2),
+        ("203.0.113.0/24", 3),
+    ] {
+        let mut entry = StringRepeatedIntMap::new();
+        entry.key = Some(netblock.to_string());
+        entry.value = vec![host];
+        host_netblock.push(entry);
+    }
+    mirrorlist.HostNetblockCache = host_netblock;
+
+    let dir = tempdir().unwrap();
+    let file_path = dir.path().join("global");
+    let mut file = File::create(&file_path).unwrap();
+    writeln!(file, "134.108.0.0/16 553").unwrap();
+    file.flush().unwrap();
+
+    let asn_cache = create_ip_tree(file_path.to_str().unwrap());
+    let geoip_reader =
+        maxminddb::Reader::open_readfile("testdata/GeoIP2-Country-Test.mmdb").unwrap();
+    let cc: HashMap<String, String> = HashMap::new();
+    let log_file = File::create(dir.path().join("log")).unwrap();
+    let remote = IpAddr::from_str("89.160.20.113").unwrap();
+
+    let mut p = DoMirrorlist {
+        mirrorlist: &mirrorlist,
+        remote: &remote,
+        asn_cache: &asn_cache,
+        geoip: &geoip_reader,
+        cc: &cc,
+        log_file: &log_file,
+        minimum: 1,
+    };
+
+    let mut fetch = |uri: &str| {
+        let mut request = Request::new(Body::empty());
+        *request.uri_mut() = uri.parse().unwrap();
+        let response = do_mirrorlist(request, &mut p);
+        assert_eq!(response.status(), 200);
+        Runtime::new()
+            .unwrap()
+            .block_on(read_response_body(response))
+            .unwrap()
+    };
+
+    let se = "http://mirror-se.example/pub/";
+    let us = "http://mirror-us.example/pub/";
+    let de = "http://mirror-de.example/pub/";
+    let path = "/mirrorlist?path=test/exclusion/path";
+
+    // Without exclusions all mirrors are returned.
+    let body = fetch(&format!("{path}&ip=89.160.20.113&country=global"));
+    assert!(
+        body.contains(se) && body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // country=-US excludes the US mirror.
+    let body = fetch(&format!("{path}&ip=89.160.20.113&country=global,-US"));
+    assert!(body.contains("excluded countries = US "), "{}", body);
+    assert!(
+        body.contains(se) && !body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // Several country exclusions can be combined.
+    let body = fetch(&format!("{path}&ip=89.160.20.113&country=global,-US,-DE"));
+    assert!(
+        body.contains(se) && !body.contains(us) && !body.contains(de),
+        "{}",
+        body
+    );
+
+    // asn=-200 excludes the US mirror.
+    let body = fetch(&format!("{path}&ip=89.160.20.113&country=global&asn=-200"));
+    assert!(body.contains("excluded asns = 200 "), "{}", body);
+    assert!(
+        body.contains(se) && !body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // netblock=-198.51.100.0/24 excludes the mirror in that netblock.
+    let body = fetch(&format!(
+        "{path}&ip=89.160.20.113&country=global&netblock=-198.51.100.0/24"
+    ));
+    assert!(
+        body.contains("excluded netblocks = 198.51.100.0/24 "),
+        "{}",
+        body
+    );
+    assert!(
+        body.contains(se) && !body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // A host netblock inside a larger excluded netblock is excluded as well.
+    let body = fetch(&format!(
+        "{path}&ip=89.160.20.113&country=global&netblock=-198.51.0.0/16"
+    ));
+    assert!(
+        body.contains(se) && !body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // A host netblock that is larger than the excluded netblock is kept.
+    let body = fetch(&format!(
+        "{path}&ip=89.160.20.113&country=global&netblock=-198.51.100.0/25"
+    ));
+    assert!(
+        body.contains(se) && body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // Invalid exclusion values are ignored.
+    let body = fetch(&format!(
+        "{path}&ip=89.160.20.113&country=global&asn=-abc&netblock=-not-a-netblock"
+    ));
+    assert!(!body.contains("excluded asns"), "{}", body);
+    assert!(!body.contains("excluded netblocks"), "{}", body);
+    assert!(
+        body.contains(se) && body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // Excluding the client's own country falls back to mirrors in other countries.
+    let body = fetch(&format!("{path}&ip=89.160.20.113&country=-SE"));
+    assert!(body.contains("excluded countries = SE "), "{}", body);
+    assert!(
+        !body.contains(se) && body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    // The preferred netblock lookup no longer returns an excluded mirror, and
+    // netblock=0 still disables the preferred netblock lookup.
+    let body = fetch(&format!("{path}&ip=192.0.2.55"));
+    assert!(body.contains("Using preferred netblock"), "{}", body);
+    assert!(body.contains(se), "{}", body);
+    let body = fetch(&format!("{path}&ip=192.0.2.55&netblock=-192.0.2.0/24"));
+    assert!(!body.contains("Using preferred netblock"), "{}", body);
+    assert!(
+        !body.contains(se) && body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+    let body = fetch(&format!("{path}&ip=192.0.2.55&netblock=0"));
+    assert!(!body.contains("Using preferred netblock"), "{}", body);
+    assert!(
+        body.contains(se) && body.contains(us) && body.contains(de),
+        "{}",
+        body
+    );
+
+    drop(file);
+    drop(log_file);
+    dir.close().unwrap();
+}

@@ -26,7 +26,7 @@ use rand::distr::Distribution;
 use rand::seq::SliceRandom;
 use regex::Regex;
 use std::cmp;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::env;
 use std::fmt::Write as _;
@@ -63,6 +63,17 @@ fn metalink_failuredoc(msg: String) -> String {
 
 fn get_param(params: &HashMap<&str, &str>, find: &str) -> String {
     params.get(find).copied().unwrap_or("").to_string()
+}
+
+// Parses a netblock such as 192.0.2.0/24. A single address is treated as a
+// host netblock (/32 for IPv4, /128 for IPv6).
+fn parse_netblock(value: &str) -> Option<IpNet> {
+    if let Ok(net) = IpNet::from_str(value) {
+        return Some(net);
+    }
+    let ip = IpAddr::from_str(value).ok()?;
+    let prefix = if ip.is_ipv4() { 32 } else { 128 };
+    IpNet::new(ip, prefix).ok()
 }
 
 fn find_in_netblock_country_cache(nbcc: &[StringStringMap], client_ip: &IpAddr) -> String {
@@ -475,23 +486,105 @@ fn do_mirrorlist(req: Request<Body>, p: &mut DoMirrorlist) -> Response<Body> {
     // that is obsolete with Fedora 7 EOL. Not really necessary to port
     // that to this implementation.
 
+    // Collect the mirrors to exclude. An entry starting with '-' in country=,
+    // asn= or netblock= excludes the matching mirrors, for example
+    // country=-CN, asn=-13335 or netblock=-192.0.2.0/24.
+    let mut excluded_hosts: HashSet<i64> = HashSet::new();
+    let mut excluded_countries: Vec<String> = Vec::new();
+    let mut excluded_asns: Vec<i64> = Vec::new();
+    let mut excluded_netblocks: Vec<IpNet> = Vec::new();
+
     let country = get_param(&query_params, "country");
     let mut requested_countries: Vec<&str> = Vec::new();
     if !country.is_empty() {
-        requested_countries = country.split(',').collect();
+        for entry in country.split(',') {
+            if let Some(code) = entry.strip_prefix('-') {
+                let code = code.to_uppercase();
+                let i = find_in_string_repeated_int_map(&cache.ByCountry, &code);
+                if i != -1 {
+                    excluded_hosts.extend(&cache.ByCountry[i as usize].value);
+                }
+                excluded_countries.push(code);
+            } else {
+                requested_countries.push(entry);
+            }
+        }
         if !requested_countries.is_empty() {
             requested_countries.sort_unstable();
             requested_countries.dedup();
         }
     }
 
+    for entry in get_param(&query_params, "asn").split(',') {
+        let Some(asn) = entry
+            .strip_prefix('-')
+            .and_then(|value| value.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let i = find_in_int_repeated_int_map(&p.mirrorlist.HostAsnCache, asn);
+        if i != -1 {
+            excluded_hosts.extend(&p.mirrorlist.HostAsnCache[i as usize].value);
+        }
+        excluded_asns.push(asn);
+    }
+
+    // A mirror is excluded by netblock when one of its netblocks lies inside
+    // the given netblock. netblock=0 still disables the preferred netblock
+    // lookup, while netblock=-... only adds an exclusion.
+    let mut use_preferred_netblock = true;
+    for entry in get_param(&query_params, "netblock").split(',') {
+        if entry == "0" {
+            use_preferred_netblock = false;
+        } else if let Some(value) = entry.strip_prefix('-') {
+            let Some(excluded) = parse_netblock(value) else {
+                continue;
+            };
+            for host_netblock in &p.mirrorlist.HostNetblockCache {
+                if parse_netblock(host_netblock.key()).is_some_and(|host| excluded.contains(&host))
+                {
+                    excluded_hosts.extend(&host_netblock.value);
+                }
+            }
+            excluded_netblocks.push(excluded);
+        }
+    }
+
+    if !excluded_countries.is_empty() {
+        let _ = write!(
+            header,
+            "excluded countries = {} ",
+            excluded_countries.join(",")
+        );
+    }
+    if !excluded_asns.is_empty() {
+        let _ = write!(
+            header,
+            "excluded asns = {} ",
+            excluded_asns
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
+    if !excluded_netblocks.is_empty() {
+        let _ = write!(
+            header,
+            "excluded netblocks = {} ",
+            excluded_netblocks
+                .iter()
+                .map(|net| net.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
+
     let mut found_via = String::new();
     let mut mirrors_found = 0;
     let mut netblock_results: Vec<(String, i64)> = Vec::new();
     let mut asn_results: Vec<i64> = Vec::new();
-    if requested_countries.is_empty()
-        && (!query_params.contains_key("netblock") || get_param(&query_params, "netblock") == "1")
-    {
+    if requested_countries.is_empty() && use_preferred_netblock {
         let hnbc = &p.mirrorlist.HostNetblockCache;
         for hnb in hnbc {
             let net: IpNet = match IpNet::from_str(hnb.key()) {
@@ -520,6 +613,8 @@ fn do_mirrorlist(req: Request<Body>, p: &mut DoMirrorlist) -> Response<Body> {
             }
         }
 
+        netblock_results.retain(|(_, id)| !excluded_hosts.contains(id));
+
         if !netblock_results.is_empty() {
             header.push_str("Using preferred netblock ");
             found_via = String::from("netblocks");
@@ -542,6 +637,7 @@ fn do_mirrorlist(req: Request<Body>, p: &mut DoMirrorlist) -> Response<Body> {
                 }
             }
         }
+        asn_results.retain(|id| !excluded_hosts.contains(id));
         if !asn_results.is_empty() {
             let _ = write!(header, "Using ASN {} ", asn.1);
             mirrors_found += asn_results.len();
@@ -631,6 +727,8 @@ fn do_mirrorlist(req: Request<Body>, p: &mut DoMirrorlist) -> Response<Body> {
                 trim_by_client_country(hcac, &mut country_results, client_country.to_string());
             continent_results =
                 trim_by_client_country(hcac, &mut continent_results, client_country.to_string());
+            country_results.retain(|id| !excluded_hosts.contains(id));
+            continent_results.retain(|id| !excluded_hosts.contains(id));
             mirrors_found += country_results.len() + continent_results.len();
             // If there has been a mirror based on the country specified with country= and/or
             // the corresponding continent, do not any further mirrors to the list.
@@ -655,6 +753,7 @@ fn do_mirrorlist(req: Request<Body>, p: &mut DoMirrorlist) -> Response<Body> {
         if !ret.is_empty() {
             header.push_str(&ret);
         }
+        geoip_results.retain(|id| !excluded_hosts.contains(id));
         if !geoip_results.is_empty() {
             mirrors_found += geoip_results.len();
             if found_via.is_empty() {
@@ -671,6 +770,7 @@ fn do_mirrorlist(req: Request<Body>, p: &mut DoMirrorlist) -> Response<Body> {
             client_country.to_string(),
             &mut continent_results,
         );
+        continent_results.retain(|id| !excluded_hosts.contains(id));
         if !ret.is_empty() {
             header.push_str(&ret);
             mirrors_found += continent_results.len();
@@ -730,6 +830,7 @@ fn do_mirrorlist(req: Request<Body>, p: &mut DoMirrorlist) -> Response<Body> {
             client_country,
         );
         header.push_str(&ret);
+        global_results.retain(|id| !excluded_hosts.contains(id));
         if found_via.is_empty() || mirrors_found == 0 {
             found_via = String::from("global");
         }

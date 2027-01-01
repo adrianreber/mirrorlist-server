@@ -85,3 +85,21 @@ Usage
 
 The mirrorlist-server requires multiple input files which all can be created
 using MirrorManager2 or generate-mirrorlist-cache.
+
+Excluding mirrors
+-----------------
+
+Entries starting with ``-`` in the ``country``, ``asn`` and ``netblock``
+parameters exclude the matching mirrors from the response. Multiple entries
+are separated by commas::
+
+    /mirrorlist?repo=fedora-43&arch=x86_64&country=-CN
+    /mirrorlist?repo=fedora-43&arch=x86_64&country=global,-CN,-RU
+    /mirrorlist?repo=fedora-43&arch=x86_64&asn=-13335
+    /mirrorlist?repo=fedora-43&arch=x86_64&netblock=-192.0.2.0/24
+
+``country`` uses ISO country codes and ``asn`` uses the AS numbers of the
+mirrors to leave out. For ``netblock`` a mirror is excluded when one of its
+netblocks lies inside the given netblock. The exclusions can be combined with
+the existing forms, such as ``country=global,...``, and are also shown in the
+``#`` header of the response.
