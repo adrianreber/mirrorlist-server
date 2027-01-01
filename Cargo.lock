@@ -566,6 +566,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf370abdafd54d13e54a620e8c3e1145f28e46cc9d704bc6d94414559df41763"
 
 [[package]]
+name = "ipnetwork"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcbf83ca16eff3ac4efe92119e4ed96bea05dd8e2961f2edd578836a96d82eb5"
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -660,7 +666,7 @@ version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c9e49a0173dbb414d493b4120723a2a833829d7f8bf71fd80b0466fdcd17a16"
 dependencies = [
- "ipnetwork",
+ "ipnetwork 0.21.1",
  "memchr",
  "serde",
  "thiserror 2.0.12",
@@ -696,7 +702,7 @@ dependencies = [
  "hyper",
  "indicatif",
  "ipnet",
- "ipnetwork",
+ "ipnetwork 0.22.0",
  "itertools",
  "log",
  "maxminddb",
