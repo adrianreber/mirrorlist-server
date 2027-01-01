@@ -514,6 +514,61 @@ fn get_hac(hosts: &[Host]) -> Vec<IntRepeatedIntMap> {
     hac
 }
 
+/* MirrorAsnCache: ASN of each active mirror itself, whether or not its
+ * administrator opted into serving clients from the same ASN. */
+fn get_mac(hosts: &[Host]) -> Vec<IntRepeatedIntMap> {
+    let mut mac: Vec<IntRepeatedIntMap> = Vec::new();
+
+    for h in hosts {
+        if !is_host_active(h.clone()) {
+            continue;
+        }
+        let Some(asn) = h.7 else {
+            continue;
+        };
+        let i = find_in_int_repeated_int_map(&mac, asn.into());
+        if i != -1 {
+            mac[i as usize].value.push(h.0.into());
+        } else {
+            let mut hc = IntRepeatedIntMap::new();
+            hc.set_key(asn.into());
+            hc.value.push(h.0.into());
+            mac.push(hc);
+        }
+    }
+
+    mac
+}
+
+/* MirrorAddressCache: addresses of each active mirror itself, resolved from
+ * the mirror's host name. */
+fn get_madc(hosts: &[Host]) -> Vec<StringRepeatedIntMap> {
+    let mut madc: Vec<StringRepeatedIntMap> = Vec::new();
+
+    for h in hosts {
+        if !is_host_active(h.clone()) {
+            continue;
+        }
+        let Ok(nets) = parse_ip(h.14.clone(), h.14.clone()) else {
+            continue;
+        };
+        for net in nets {
+            let key = net.to_string();
+            let i = find_in_string_repeated_int_map(&madc, &key);
+            if i != -1 {
+                madc[i as usize].value.push(h.0.into());
+            } else {
+                let mut entry = StringRepeatedIntMap::new();
+                entry.set_key(key);
+                entry.value.push(h.0.into());
+                madc.push(entry);
+            }
+        }
+    }
+
+    madc
+}
+
 /* HostCountryAllowedCache */
 fn get_hcac(c: &mut PgConnection, hosts: &[Host]) -> Vec<IntRepeatedStringMap> {
     let mut hcac: Vec<IntRepeatedStringMap> = Vec::new();
@@ -1207,6 +1262,18 @@ fn main() {
         /* HostAsnCache */
         let hac = get_hac(&hosts);
         mirrorlist.HostAsnCache = hac;
+    }
+
+    {
+        /* MirrorAsnCache */
+        let mac = get_mac(&hosts);
+        mirrorlist.MirrorAsnCache = mac;
+    }
+
+    {
+        /* MirrorAddressCache */
+        let madc = get_madc(&hosts);
+        mirrorlist.MirrorAddressCache = madc;
     }
 
     {

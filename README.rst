@@ -85,3 +85,41 @@ Usage
 
 The mirrorlist-server requires multiple input files which all can be created
 using MirrorManager2 or generate-mirrorlist-cache.
+
+Excluding mirrors
+-----------------
+
+Entries starting with ``-`` in the ``country``, ``asn`` and ``netblock``
+parameters exclude the matching mirrors from the response. Multiple entries
+are separated by commas::
+
+    /mirrorlist?repo=fedora-43&arch=x86_64&country=-XA
+    /mirrorlist?repo=fedora-43&arch=x86_64&country=global,-XA,-XB
+    /mirrorlist?repo=fedora-43&arch=x86_64&asn=-64500
+    /mirrorlist?repo=fedora-43&arch=x86_64&netblock=-192.0.2.0/24
+
+The exclusions are matched against the mirrors themselves:
+
+- ``country`` matches the mirror's country (an ISO 3166 two-letter code; the
+  examples here use the reserved codes XA/XB/XC).
+- ``asn`` matches the AS number configured for the mirror host. Only the
+  negative ``asn=-N`` form exists; positive ``asn=`` values are ignored.
+- ``netblock`` matches the mirror's own resolved address(es), which
+  ``generate-mirrorlist-cache`` stores per host from the mirror's host name. A
+  single address is accepted; the mirror is excluded when one of its addresses
+  lies inside the given netblock.
+
+Exclusions apply before the fallbacks: a requested country whose mirrors are
+all excluded falls back to the continent or the global list, and an exclusion
+that removes every mirror leaves an empty list. ``country`` exclusions can be
+combined with the existing inclusion forms, such as ``country=global,...``.
+
+Up to 32 exclusion entries are honoured across the three parameters. Empty,
+duplicate, malformed or unknown entries are ignored. Only exclusions that
+matched at least one mirror are echoed in the ``#`` header of the response.
+
+``netblock`` keeps its previous switch for the preferred-netblock lookup: the
+lookup runs when the parameter is absent or exactly ``1``, and any other value
+(``0``, ``2``, empty, arbitrary text) disables it. A value made only of
+``-...`` exclusions does not disable the lookup, and ``netblock=1,-...`` keeps
+it enabled.
