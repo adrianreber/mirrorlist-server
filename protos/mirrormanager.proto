@@ -112,4 +112,8 @@ message MirrorList {
 	repeated StringRepeatedIntMap HostNetblockCache = 15;
 	/* directoryname, * */
 	repeated MirrorListCacheType MirrorListCache = 16;
+	/* asn, [host.id]: ASN of each mirror itself, regardless of asn_clients */
+	repeated IntRepeatedIntMap MirrorAsnCache = 17;
+	/* address, [host.id]: addresses resolved from each mirror's host name */
+	repeated StringRepeatedIntMap MirrorAddressCache = 18;
 }

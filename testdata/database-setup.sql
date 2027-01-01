@@ -119,3 +119,38 @@ CREATE TABLE arch (
 	id serial NOT NULL,
 	name text
 );
+
+DROP TABLE host_netblock;
+CREATE TABLE host_netblock (
+	id serial NOT NULL,
+	host_id integer NOT NULL,
+	netblock text NOT NULL
+);
+
+DROP TABLE host_country_allowed;
+CREATE TABLE host_country_allowed (
+	id serial NOT NULL,
+	host_id integer NOT NULL,
+	country text NOT NULL
+);
+
+DROP TABLE repository_redirect;
+CREATE TABLE repository_redirect (
+	id serial NOT NULL,
+	from_repo text NOT NULL,
+	to_repo text
+);
+
+DROP TABLE country_continent_redirect;
+CREATE TABLE country_continent_redirect (
+	id serial NOT NULL,
+	country text NOT NULL,
+	continent text NOT NULL
+);
+
+DROP TABLE netblock_country;
+CREATE TABLE netblock_country (
+	id serial NOT NULL,
+	netblock text NOT NULL,
+	country text NOT NULL
+);

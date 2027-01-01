@@ -447,3 +447,151 @@ fn get_directory_aliases_test() {
         .is_ok());
     assert!(get_directory_aliases(&mut c).is_empty());
 }
+
+#[allow(clippy::too_many_arguments)]
+fn host(
+    id: i32,
+    name: &str,
+    site_active: bool,
+    user_active: bool,
+    admin_active: bool,
+    site_admin_active: bool,
+    country: &str,
+    asn_clients: bool,
+    asn: Option<i32>,
+) -> Host {
+    (
+        id,
+        site_active,
+        user_active,
+        admin_active,
+        100,
+        Some(country.to_string()),
+        asn_clients,
+        asn,
+        10,
+        site_admin_active,
+        false,
+        false,
+        false,
+        false,
+        name.to_string(),
+    )
+}
+
+#[test]
+fn get_mac_includes_mirrors_regardless_of_asn_clients_test() {
+    let hosts = vec![
+        // Host 101 did not opt into ASN clients, but its ASN is still an
+        // attribute of the mirror itself.
+        host(
+            101,
+            "192.0.2.10",
+            true,
+            true,
+            true,
+            true,
+            "XA",
+            false,
+            Some(64500),
+        ),
+        host(
+            102,
+            "198.51.100.20",
+            true,
+            true,
+            true,
+            true,
+            "XB",
+            true,
+            Some(64501),
+        ),
+        host(
+            103,
+            "203.0.113.30",
+            true,
+            true,
+            true,
+            true,
+            "XC",
+            false,
+            None,
+        ),
+        host(
+            104,
+            "192.0.2.40",
+            true,
+            true,
+            false,
+            true,
+            "XB",
+            false,
+            Some(64502),
+        ),
+    ];
+    let mac = get_mac(&hosts);
+    assert_eq!(mac.len(), 2);
+    assert_eq!(mac[0].key(), 64500);
+    assert_eq!(mac[0].value, vec![101]);
+    assert_eq!(mac[1].key(), 64501);
+    assert_eq!(mac[1].value, vec![102]);
+}
+
+#[test]
+fn get_madc_resolves_mirror_addresses_test() {
+    let hosts = vec![
+        host(
+            101,
+            "192.0.2.10",
+            true,
+            true,
+            true,
+            true,
+            "XA",
+            false,
+            Some(64500),
+        ),
+        host(
+            102,
+            "2001:db8::40",
+            true,
+            true,
+            true,
+            true,
+            "XB",
+            false,
+            Some(64501),
+        ),
+        // Unparseable name: skipped without failing the generation.
+        host(
+            103,
+            "300.300.300.300/24",
+            true,
+            true,
+            true,
+            true,
+            "XC",
+            false,
+            Some(64502),
+        ),
+        host(
+            104,
+            "192.0.2.40",
+            true,
+            true,
+            false,
+            true,
+            "XB",
+            false,
+            Some(64503),
+        ),
+    ];
+    let madc = get_madc(&hosts);
+    let entries: Vec<(String, Vec<i64>)> = madc
+        .iter()
+        .map(|entry| (entry.key().to_string(), entry.value.clone()))
+        .collect();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.contains(&("192.0.2.10/32".to_string(), vec![101])));
+    assert!(entries.contains(&("2001:db8::40/128".to_string(), vec![102])));
+}
